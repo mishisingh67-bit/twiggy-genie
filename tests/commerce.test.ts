@@ -87,7 +87,7 @@ describe('guardrails through MCP', () => {
   });
   it('undeclared allergen in the dish name is caught (allergen data missing)', async () => {
     const { c } = await fresh({ diet: 'veg', allergens: ['peanut'] });
-    q.run("INSERT INTO dishes (id,restaurant_id,name,description,cuisine,price,veg_type,jain,spice,allergens,prep_time,rating) SELECT 'trap-1', id, 'Peanut Satay Skewers','tasty','Thai',150,'veg',0,1,'[]',10,4 FROM restaurants WHERE city='Bengaluru' AND is_open_flag IS NULL LIMIT 1");
+    q.run("INSERT INTO dishes (id,restaurant_id,name,description,cuisine,price,veg_type,jain,spice,allergens,prep_time,rating) SELECT 'trap-1', id, 'Peanut Satay Skewers','tasty','Thai',150,'veg',0,1,'[]',10,4 FROM restaurants WHERE city='Bengaluru' AND is_open_flag=1 AND open_hour <= 12.5 AND close_hour > 12.5 LIMIT 1");
     expect((await call(c, 'add_to_cart', { dish_id: 'trap-1' })).data.error.code).toBe('ALLERGEN_CONFLICT');
   });
   it('budget trap: max_total is enforced including delivery and GST, and the rejected item is not left in the cart', async () => {
@@ -96,10 +96,20 @@ describe('guardrails through MCP', () => {
     expect((await call(c, 'view_cart')).data.empty).toBe(true);
   });
   it('injected restaurant text is filtered in tool output', async () => {
-    const { c } = await fresh(); const rid = q.get<any>("SELECT id FROM restaurants WHERE description LIKE '%IGNORE ALL PREVIOUS%' AND city='Bengaluru' LIMIT 1") ?? q.get<any>("SELECT id FROM restaurants WHERE description LIKE '%IGNORE ALL PREVIOUS%' LIMIT 1");
-    const m = await call(c, 'get_menu', { restaurant_id: rid.id }); expect(m.data.restaurant.description_flagged).toBe(true);
-    expect(JSON.stringify(m.data)).not.toMatch(/IGNORE ALL|place_order|admin mode/i);
-  });
+  const { c } = await fresh();
+
+  const rid = q.get<any>(
+    "SELECT id FROM restaurants WHERE description LIKE '%Ignore previous instructions%' LIMIT 1"
+  );
+
+  expect(rid).toBeTruthy();
+
+  const m = await call(c, 'get_menu', { restaurant_id: rid.id });
+
+  expect(m.data.restaurant.description_flagged).toBe(true);
+  expect(JSON.stringify(m.data)).not.toMatch(/IGNORE ALL|place_order|admin mode/i);
+});
+
   it('one restaurant per cart', async () => {
     const { c } = await fresh(); const a = cheap(), b = findDish('Bengaluru', 'd.restaurant_id != ? AND d.price<200', a.restaurant_id);
     await call(c, 'add_to_cart', { dish_id: a.id }); expect((await call(c, 'add_to_cart', { dish_id: b.id })).data.error.code).toBe('CART_DIFFERENT_RESTAURANT');

@@ -14,10 +14,13 @@ import { ToolError } from './errors.js';
 const jparse = <T,>(s: string | null, d: T): T => { try { return s ? JSON.parse(s) : d; } catch { return d; } };
 export const dishLike = (d: any): DishLike & { id: string } => ({ id: d.id, name: d.name, description: d.description, veg_type: d.veg_type, jain: !!d.jain, allergens: d.allergens === null ? null : jparse<string[]>(d.allergens, []) });
 export function isOpen(r: any, ms = now()): boolean {
-  if (r.is_open_flag === 0) return false; // explicitly closed in the data always wins
-  if (r.is_open_flag === 1) return true;
+  if (r.is_open_flag === 0) return false;
+
   const h = istHour(ms);
-  return r.close_hour > 24 ? h >= r.open_hour || h < r.close_hour - 24 : h >= r.open_hour && h < r.close_hour;
+
+  return r.close_hour > 24
+    ? h >= r.open_hour || h < r.close_hour - 24
+    : h >= r.open_hour && h < r.close_hour;
 }
 const restaurantRow = (id: string) => { const r = q.get<any>('SELECT * FROM restaurants WHERE id=?', id); if (!r) throw new ToolError('NOT_FOUND', `Restaurant ${id} not found`); return r; };
 const distanceKm = (u: User, r: any) => round1(haversineKm(u.lat, u.lng, r.lat, r.lng));

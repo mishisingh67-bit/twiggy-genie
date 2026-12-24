@@ -77,6 +77,22 @@ export function buildSynthetic(): { restaurants: RawRestaurant[]; dishes: RawDis
 // ---- official dataset loader: tolerant of common column names (JSON arrays) ----
 const pickKey = (o: any, ...keys: string[]) => { for (const k of keys) if (o[k] !== undefined && o[k] !== null && o[k] !== '') return o[k]; return undefined; };
 export function normaliseDataset(rawR: any[], rawD: any[]): { restaurants: RawRestaurant[]; dishes: RawDish[] } {
+    const parseOpenHours = (value: unknown) => {
+    if (typeof value !== 'string') {
+      return { open_hour: undefined, close_hour: undefined };
+    }
+
+    const match = value.match(/^(\d{1,2}):\d{2}-(\d{1,2}):\d{2}$/);
+
+    if (!match) {
+      return { open_hour: undefined, close_hour: undefined };
+    }
+
+    return {
+      open_hour: Number(match[1]),
+      close_hour: Number(match[2])
+    };
+  };
   const restaurants = rawR.map((o, i): RawRestaurant => {
     const cu = pickKey(o, 'cuisines', 'cuisine');
     return { id: String(pickKey(o, 'id', 'restaurant_id') ?? `r${i}`), name: String(pickKey(o, 'name', 'restaurant_name')), city: String(pickKey(o, 'city')),
@@ -84,7 +100,8 @@ export function normaliseDataset(rawR: any[], rawD: any[]): { restaurants: RawRe
       lat: Number(pickKey(o, 'lat', 'latitude') ?? pickKey(o?.location ?? {}, 'lat', 'latitude')), lng: Number(pickKey(o, 'lng', 'lon', 'longitude') ?? pickKey(o?.location ?? {}, 'lng', 'lon', 'longitude')),
       rating: Number(pickKey(o, 'rating') ?? 4), description: String(pickKey(o, 'description', 'about') ?? ''),
       is_open: pickKey(o, 'is_open', 'open', 'isOpen') === undefined ? null : [true, 1, 'true', 'yes', 'open'].includes(pickKey(o, 'is_open', 'open', 'isOpen')),
-      open_hour: pickKey(o, 'open_hour') as number | undefined, close_hour: pickKey(o, 'close_hour') as number | undefined };
+      ...parseOpenHours(pickKey(o, 'open_hours'))
+  };
   });
   const dishes = rawD.map((o, i): RawDish => {
     const vegRaw = pickKey(o, 'veg_type', 'diet', 'type', 'is_veg', 'veg');
@@ -94,7 +111,10 @@ export function normaliseDataset(rawR: any[], rawD: any[]): { restaurants: RawRe
     return { id: String(pickKey(o, 'id', 'dish_id') ?? `d${i}`), restaurant_id: String(pickKey(o, 'restaurant_id', 'restaurantId')), name: String(pickKey(o, 'name', 'dish_name')),
       description: String(pickKey(o, 'description') ?? ''), cuisine: String(pickKey(o, 'cuisine') ?? 'Indian'), price: Math.round(Number(pickKey(o, 'price'))),
       veg_type, jain: [true, 1, 'true', 'yes', '1'].includes(pickKey(o, 'jain', 'jain_friendly', 'is_jain', 'jainFriendly')), spice: Number(pickKey(o, 'spice', 'spice_level', 'spiceLevel') ?? 0),
-      allergens: al === undefined ? null : canonAllergens(al), prep_time: Number(pickKey(o, 'prep_time', 'prep_time_min', 'prepTime') ?? 15), rating: Number(pickKey(o, 'rating') ?? 4) };
+      allergens: al === undefined ? null : canonAllergens(al),
+prep_time: Number(pickKey(o, 'prep_time', 'prep_minutes', 'prep_time_min', 'prepTime') ?? 15),
+rating: Number(pickKey(o, 'rating') ?? 4)
+};
   });
   return { restaurants, dishes };
 }
