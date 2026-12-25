@@ -2,9 +2,9 @@
   "name": "twiggy-genie",
   "version": "1.0.0",
   "description": "",
-  "scripts": {
-    "dev": "tsx watch src/server.ts",
-    "start": "tsx src/server.ts",
+ "scripts": {
+  "dev": "node --env-file=.env --import tsx --watch src/server.ts",
+  "start": "node --env-file=.env --import tsx src/server.ts",
     "seed": "tsx src/seed.ts --reset",
     "test": "vitest run",
     "typecheck": "tsc --noEmit",
