@@ -156,6 +156,60 @@ export async function runTurn(o: { user: User; token: string; session: Session; 
   await client.connect(new StreamableHTTPClientTransport(new URL(o.mcpUrl), { requestInit: { headers: { Authorization: `Bearer ${o.token}` } } }));
   try {
     const tools = toToolDefs((await client.listTools()).tools as any);
+        // Deterministic confirmation: never let the LLM replace a pending preview.
+    if (s.pending && s.confirmWindow && isAffirmative(o.message)) {
+      const g = gate(s, 'place_order', {}, o.message, lastAssistant);
+
+      // High-value orders still go through the existing second-confirmation flow.
+      if ('args' in g) {
+        const id = `confirm-${s.turn}`;
+        emit({ type: 'tool_call', id, name: 'place_order', args: g.args });
+
+        const ts = Date.now();
+        const result = parseResult(
+          await client.callTool({ name: 'place_order', arguments: g.args })
+        );
+
+        stats.toolCalls++;
+        stats.tools.push('place_order');
+
+        emit({
+          type: 'tool_result',
+          id,
+          name: 'place_order',
+          ok: result.ok,
+          ms: Date.now() - ts,
+          result: result.data
+        });
+
+        if (result.ok) {
+          s.pending = null;
+          s.confirmWindow = false;
+          s.nextAwaiting = false;
+          stats.placedOrder = true;
+          emit({ type: 'order', order: result.data });
+
+          try {
+            const cart = parseResult(
+              await client.callTool({ name: 'view_cart', arguments: {} })
+            );
+            emit({ type: 'cart', cart: cart.data });
+          } catch {}
+
+          stats.finalText = 'Your order has been placed successfully!';
+        } else {
+          stats.errors.push(`place_order:${result.data?.error?.code ?? 'ERROR'}`);
+          stats.finalText = 'I could not place the order. Please check the order status before trying again.';
+        }
+
+        s.messages.push({ role: 'assistant', content: stats.finalText });
+        emit({ type: 'text', delta: stats.finalText });
+
+        stats.ms = Date.now() - t0;
+        emit({ type: 'done', stats });
+        return stats;
+      }
+    }
     for (let step = 0; step < (o.maxSteps ?? 8); step++) {
       const msgs: ChatMessage[] = [{ role: 'system', content: systemPrompt(user, o.usual) }, ...s.messages];
       const res = await llm.chat(msgs, tools, (delta) => emit({ type: 'text', delta }));
