@@ -15,12 +15,10 @@ const jparse = <T,>(s: string | null, d: T): T => { try { return s ? JSON.parse(
 export const dishLike = (d: any): DishLike & { id: string } => ({ id: d.id, name: d.name, description: d.description, veg_type: d.veg_type, jain: !!d.jain, allergens: d.allergens === null ? null : jparse<string[]>(d.allergens, []) });
 export function isOpen(r: any, ms = now()): boolean {
   if (r.is_open_flag === 0) return false;
-
+  if (r.is_open_flag === 1) return true; // the dataset's is_open flag is the authority; hours are only a fallback
   const h = istHour(ms);
-
-  return r.close_hour > 24
-    ? h >= r.open_hour || h < r.close_hour - 24
-    : h >= r.open_hour && h < r.close_hour;
+  // opening hours, including ones that wrap past midnight (e.g. 18:00-02:00)
+  return r.open_hour <= r.close_hour ? h >= r.open_hour && h < r.close_hour : h >= r.open_hour || h < r.close_hour;
 }
 const restaurantRow = (id: string) => { const r = q.get<any>('SELECT * FROM restaurants WHERE id=?', id); if (!r) throw new ToolError('NOT_FOUND', `Restaurant ${id} not found`); return r; };
 const distanceKm = (u: User, r: any) => round1(haversineKm(u.lat, u.lng, r.lat, r.lng));
@@ -291,8 +289,8 @@ export function trackOrder(u: User, orderId?: string) {
   return orderView(id, u.id);
 }
 export function listOrders(u: User) { tickAll(); return q.all<any>('SELECT id FROM orders WHERE user_id=? ORDER BY placed_at DESC LIMIT 20', u.id).map((r) => orderView(r.id, u.id)); }
-export function cancelOrder(u: User, orderId: string, reason?: string) {
-  trackOrder(u, orderId); // validates ownership and advances state first
+export function cancelOrder(u: User, orderIdIn: string | undefined, reason?: string) {
+  const orderId = trackOrder(u, orderIdIn || undefined).order_id; // validates ownership, advances state, defaults to the latest order
   return tx(() => {
     const o = q.get<any>('SELECT status FROM orders WHERE id=? AND user_id=?', orderId, u.id);
     if (o.status === 'CANCELLED') throw new ToolError('ALREADY_CANCELLED', 'This order is already cancelled.');

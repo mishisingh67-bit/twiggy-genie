@@ -68,7 +68,7 @@ CART AND ORDERING
 - Only retry with a dish whose estimated complete total is within the user's budget. Preserve all diet, allergen, spice and ETA constraints.
 - If no suitable dish fits, explain that the total exceeds the budget and ask whether the user wants to increase it.
 - Use mode "set" for exact quantities and "remove" plus a new add for swaps.
-- After every cart change, call preview_order and show items, restaurant, total and ETA. Ask: "Shall I place this order?"
+- After every cart change, call preview_order and show items, restaurant, total and ETA. If the preview has over_default_budget=true, say the total is above the user's usual budget of ₹${u.budget}. Ask: "Shall I place this order?"
 - Never place an order in the same turn as its preview. Call place_order only after the user's next message explicitly confirms, using the preview's confirmation_id.
 - Orders above ₹2,000 require a second explicit confirmation stating the amount.
 
@@ -201,7 +201,8 @@ export async function runTurn(o: { user: User; token: string; session: Session; 
             emit({ type: 'cart', cart: cart.data });
           } catch {}
 
-          stats.finalText = 'Your order has been placed successfully!';
+          const od: any = result.data;
+          stats.finalText = `Your order ${od.order_id} from ${od.restaurant_name} is placed. Total ₹${od.total}, arriving in about ${od.eta_minutes_total} min. I'll keep you posted on its status.`;
         } else {
           stats.errors.push(`place_order:${result.data?.error?.code ?? 'ERROR'}`);
           stats.finalText = 'I could not place the order. Please check the order status before trying again.';

@@ -65,9 +65,32 @@ describe('search + ETA', () => {
     const dish = q.get<any>('SELECT id FROM dishes WHERE restaurant_id=? LIMIT 1', closed.id);
     const add = await call(c, 'add_to_cart', { dish_id: dish.id }); expect(add.data.error.code).toBe('RESTAURANT_CLOSED');
   });
-  it('opening hours are honoured (3am IST: restaurants with hours are shut)', async () => {
+  it('dataset is_open=true restaurants are open at ANY time of day (incl. 03:00 IST and 18:00-02:00 ones)', async () => {
     setNow(Date.UTC(2026, 11, 20, 21, 30)); // 03:00 IST
-    const { c } = await fresh(); const s = await call(c, 'search_restaurants', { limit: 20 }); expect(s.data.count).toBe(0);
+    const { c } = await fresh(); const s = await call(c, 'search_restaurants', { limit: 20 }); expect(s.data.count).toBeGreaterThan(0);
+    const night = q.get<any>("SELECT d.id FROM dishes d JOIN restaurants r ON r.id=d.restaurant_id WHERE r.is_open_flag=1 AND r.open_hour=18 AND r.city='Bengaluru' LIMIT 1");
+    if (night) expect((await call(c, 'add_to_cart', { dish_id: night.id })).ok).toBe(true);
+  });
+  it('opening hours are only a fallback when the data has no is_open flag, and wrap past midnight', async () => {
+    const { c } = await fresh(); const r = q.get<any>("SELECT id FROM restaurants WHERE city='Bengaluru' AND is_open_flag=1 LIMIT 1");
+    q.run('UPDATE restaurants SET is_open_flag=NULL, open_hour=18, close_hour=2 WHERE id=?', r.id);
+    const dish = q.get<any>('SELECT id FROM dishes WHERE restaurant_id=? LIMIT 1', r.id);
+    setNow(Date.UTC(2026, 11, 21, 7, 0)); expect((await call(c, 'add_to_cart', { dish_id: dish.id })).data.error?.code).toBe('RESTAURANT_CLOSED'); // 12:30 IST
+    setNow(Date.UTC(2026, 11, 21, 20, 0)); expect((await call(c, 'add_to_cart', { dish_id: dish.id })).ok).toBe(true);                               // 01:30 IST
+    q.run('UPDATE restaurants SET is_open_flag=1 WHERE id=?', r.id);
+  });
+});
+
+describe('budget and cancel defaults', () => {
+  it('profile budget is a soft default: preview flags it but the order can be placed after one yes', async () => {
+    const { c } = await fresh({ budget: 200 }); const d = findDish('Bengaluru', 'd.price BETWEEN 250 AND 300'); await call(c, 'add_to_cart', { dish_id: d.id });
+    const p = await call(c, 'preview_order'); expect(p.data.total).toBeGreaterThan(200); expect(p.data.over_default_budget).toBe(true); expect(p.data.requires_high_value_confirmation).toBe(false);
+    expect((await call(c, 'place_order', { confirmation_id: p.data.confirmation_id })).ok).toBe(true);
+  });
+  it('cancel_order without an id cancels the latest order', async () => {
+    const { c } = await fresh({ budget: 5000 }); await call(c, 'add_to_cart', { dish_id: cheap().id }); const p = await call(c, 'preview_order');
+    const o = (await call(c, 'place_order', { confirmation_id: p.data.confirmation_id })).data;
+    const x = await call(c, 'cancel_order', {}); expect(x.data.order_id).toBe(o.order_id); expect(x.data.status).toBe('CANCELLED');
   });
 });
 

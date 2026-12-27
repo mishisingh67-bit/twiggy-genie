@@ -70,6 +70,6 @@ export function buildMcpServer(user: User): McpServer {
     { order_id: z.string().optional() }, Order.shape, { readOnly: true, idempotent: true }, (a) => S.trackOrder(user, a.order_id));
 
   reg('cancel_order', 'Cancel an order', 'Cancel an order only when explicitly requested. Orders already preparing cannot be cancelled.',
-    { order_id: z.string(), reason: z.string().max(200).optional() }, Order.shape, { idempotent: true }, (a) => S.cancelOrder(user, a.order_id, a.reason));
+    { order_id: z.string().optional().describe('omit to cancel the most recent order'), reason: z.string().max(200).optional() }, Order.shape, { idempotent: true }, (a) => S.cancelOrder(user, a.order_id, a.reason));
   return server;
 }
