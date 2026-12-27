@@ -119,6 +119,19 @@ export class ScriptedLLM implements LLM {
       const adds = trace.filter((x) => x.name === 'add_to_cart');
       const k = adds.filter((x) => x.res.error).length;
       if (last.name === 'search_restaurants') {
+        const restaurants = first.res.restaurants ?? [];
+
+if (!it.dish && !it.cuisine) {
+  if (!restaurants.length) {
+    return out('I could not find any restaurants matching your preferences. Would you like to try another search?');
+  }
+
+  const list = restaurants.map((r: any, i: number) =>
+    `${i + 1}. ${r.name} — ${r.cuisines?.join(', ') ?? 'Restaurant'} | Rating: ${r.rating ?? 'N/A'} | ${r.distance_km ?? '?'} km away | ETA: ${r.eta_minutes ?? '?'} min`
+  ).join('\n');
+
+  return out(`I found ${restaurants.length} restaurants matching your preferences:\n${list}\n\nWould you like to explore the menu of one of these restaurants?`);
+}
         if (!cands.length) return out('I could not find an open restaurant with that which fits your diet, allergens and limits, so I have not added anything. Should I relax the spice level, the time limit or the budget, or try something similar?');
         return out('', [tc('add_to_cart', { dish_id: cands[0].d.id, quantity: it.qty, max_total: it.budget ?? undefined })]);
       }
