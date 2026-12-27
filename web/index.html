@@ -63,7 +63,7 @@ dialog{border:0;border-radius:16px;padding:22px;width:min(420px,92vw)}dialog::ba
 <main id="app">
   <section class="panel" id="chatwrap">
     <div id="log"></div><div id="chips"></div>
-    <form id="f"><input id="msg" placeholder="e.g. order something spicy under ₹300 that arrives in 30 minutes, no peanuts" autocomplete="off"><button class="btn" id="send">Send</button></form>
+    <form id="f"><input id="msg" placeholder="e.g. order something spicy under ₹300 that arrives in 30 minutes, no peanuts" autocomplete="off"><button class="btn" id="send">Send</button><button class="btn sec" type="button" id="mic" title="Speak your order" aria-label="Speak your order">🎤</button><button class="btn sec" type="button" id="spk" title="Read replies aloud" aria-label="Read replies aloud">🔈</button></form>
   </section>
   <aside id="side">
     <div class="panel"><h3>Your cart</h3><div class="pb" id="cart"><div class="empty">Nothing yet.</div></div></div>
@@ -147,6 +147,7 @@ async function send(text){if(busy||!text.trim())return;busy=true;$('#send').disa
     else if(e.type==='error')note('Error: '+e.message)
     else if(e.type==='done'){
   const s=e.stats;
+  if(window.speakReply)window.speakReply(cur&&cur.textContent);
   note(`${s.toolCalls} tool call${s.toolCalls===1?'':'s'}${s.blocked?` (${s.blocked} blocked by guardrails)`:''} · ${s.ms} ms · ${s.tokensIn} input / ${s.tokensOut} output tokens`);
 }
  }
@@ -155,6 +156,29 @@ async function send(text){if(busy||!text.trim())return;busy=true;$('#send').disa
  catch(e){note('Error: '+e.message)}
  busy=false;$('#send').disabled=false;$('#msg').focus()}
 $('#f').onsubmit=e=>{e.preventDefault();const v=$('#msg').value;$('#msg').value='';send(v)};
+// Voice: speech in (mic) and speech out (speaker toggle) via the browser's Web Speech API. Chrome/Edge; needs HTTPS or localhost.
+(()=>{
+  const SR=window.SpeechRecognition||window.webkitSpeechRecognition,mic=$('#mic'),spk=$('#spk'),box=$('#msg');
+  const ph=box.placeholder;let speakOn=false,listening=false;
+  const say=t=>{
+    if(!window.speechSynthesis||!t)return;
+    const u=new SpeechSynthesisUtterance(t),vs=speechSynthesis.getVoices();
+    const v=vs.find(x=>/en-IN/i.test(x.lang))||vs.find(x=>/^en/i.test(x.lang));
+    if(v){u.voice=v;u.lang=v.lang}
+    speechSynthesis.speak(u);
+  };
+  if(window.speechSynthesis){speechSynthesis.getVoices();speechSynthesis.onvoiceschanged=()=>speechSynthesis.getVoices()}else{spk.hidden=true}
+  spk.onclick=()=>{speakOn=!speakOn;spk.textContent=speakOn?'🔊':'🔈';if(speakOn)say('Voice replies are on');else speechSynthesis.cancel()};
+  window.speakReply=t=>{if(speakOn)say(String(t||'').slice(0,400))};
+  if(!SR){mic.hidden=true}else{
+    const r=new SR();r.lang='en-IN';r.interimResults=true;r.continuous=false;
+    r.onstart=()=>{listening=true;mic.textContent='🔴';box.placeholder='Listening… speak now'};
+    r.onresult=ev=>{let t='';for(const x of ev.results)t+=x[0].transcript;box.value=t;if(ev.results[ev.results.length-1].isFinal){const v=box.value;box.value='';send(v)}};
+    r.onerror=ev=>note('Voice error: '+ev.error+(ev.error==='not-allowed'?' (allow the microphone for this site)':ev.error==='no-speech'?' (nothing heard: check the input device)':ev.error==='network'?' (speech service not reachable)':''));
+    r.onend=()=>{listening=false;mic.textContent='🎤';box.placeholder=ph};
+    mic.onclick=()=>{if(busy)return;if(listening){r.stop();return}try{speechSynthesis.cancel();r.start()}catch(e){note('Voice error: '+e.message)}};
+  }
+})();
 async function hello(){bubble('a',`Hi ${me.name.split(' ')[0]}! Tell me what you feel like eating. I already know your diet${me.allergens.length?' and allergens':''}, so you don't need to repeat them.`);
  const ex=['Order something spicy under ₹300 that arrives in 30 minutes','I want a biryani','Where is my order?'];
  const u=await api('/usual').catch(()=>null);if(u?.favourite_dishes?.length&&u.favourite_restaurant)ex.unshift(`Order my usual: ${u.favourite_dishes[0].name} from ${u.favourite_restaurant.name}`);
