@@ -52,6 +52,8 @@ ${usual?.orders ? `PAST ORDERS: ${usual.orders}; favourite restaurant ${usual.fa
 SEARCH
 - Translate requests into search_restaurants filters. Use dish_query only for actual dish names or specific food terms, never standalone preferences like spicy, hot, mild or light. Use min_spice 3 for spicy and max_spice 1 for mild. Apply cuisine, max_eta_minutes, veg, max_price and exclude_allergens when relevant.
 - Never ask for profile information already available.
+- If the request names no dish, cuisine, diet or budget at all (for example "something nice" or "surprise me"), do NOT search or add to cart. Ask exactly one short question about what they feel like eating (cuisine or dish, spice level, budget).
+- The profile budget is only a soft default. Never turn it into max_price or max_total yourself, and never divide any budget by a quantity. Only pass max_price or max_total when the user states a budget in this chat. For quantity requests such as "10 paneer biryanis", search for the dish, add the requested quantity, and preview the order. The server asks for confirmation above ₹2,000.
 - Use limit 5 by default; use up to 10 only when explicitly requested.
 
 CLOSED-RESTAURANT BROWSING
@@ -218,6 +220,7 @@ export async function runTurn(o: { user: User; token: string; session: Session; 
         return stats;
       }
     }
+    let emptyRetried = false;
     for (let step = 0; step < (o.maxSteps ?? 8); step++) {
       const msgs: ChatMessage[] = [{ role: 'system', content: systemPrompt(user, o.usual) }, ...s.messages];
       let res;
@@ -233,6 +236,7 @@ export async function runTurn(o: { user: User; token: string; session: Session; 
     /401|403|429|rate.?limit|quota|unauthorized|invalid api key/i.test(message)
   ) {
     fallbackUsed = true;
+    stats.errors.push('fallback:offline-planner');
     activeLLM = new ScriptedLLM();
 
     emit({
@@ -258,7 +262,13 @@ export async function runTurn(o: { user: User; token: string; session: Session; 
 }
       stats.llmCalls++; stats.tokensIn += res.usage.in; stats.tokensOut += res.usage.out;
       s.messages.push({ role: 'assistant', content: res.content || null, ...(res.tool_calls.length ? { tool_calls: res.tool_calls } : {}) });
-      if (!res.tool_calls.length) { stats.finalText = res.content; if (!activeLLM.name.startsWith('scripted')) { /* already streamed */ } else emit({ type: 'text', delta: res.content }); break; }
+      if (!res.tool_calls.length && !(res.content ?? '').trim() && !emptyRetried) { emptyRetried = true; s.messages.pop(); continue; }
+                  if (!res.tool_calls.length) {
+        const empty = !(res.content ?? '').trim();
+        stats.finalText = empty ? 'Sorry, I could not work that out. Could you rephrase or tell me the dish you want?' : res.content;
+        if (activeLLM.name.startsWith('scripted') || empty) emit({ type: 'text', delta: stats.finalText });
+        break;
+      }
       let cartDirty = false;
       for (const call of res.tool_calls) {
         const name = call.function.name; let args: any = {};
