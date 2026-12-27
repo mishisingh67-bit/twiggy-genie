@@ -30,4 +30,4 @@ Rule in the system prompt, backed by code where it can be: act when profile defa
 - Genie chat history is in memory (lost on restart). Orders/carts are durable.
 - Order simulator is time-based (lazy + 1 s ticker) with `SIM_SECONDS_PER_MIN` compression.
 - Keyword allergen scan favours false positives (e.g. "butter chicken" for dairy) over misses.
-- Synthetic seed unless official data is dropped in `data/`.
+- The official dataset is included in `data/`: 120 restaurants and 3,000 dishes across six cities. The deterministic synthetic dataset is used only as a fallback when the official files are unavailable.

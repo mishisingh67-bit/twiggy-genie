@@ -40,12 +40,14 @@ function publicDish(u: User, d: any, travel: number) {
 export interface SearchArgs { query?: string; dish_query?: string; cuisine?: string; veg?: boolean; max_price?: number; min_rating?: number; max_eta_minutes?: number; min_spice?: number; max_spice?: number; exclude_allergens?: string[]; city?: string; include_closed?: boolean; sort?: 'relevance' | 'rating' | 'eta' | 'price'; limit?: number; }
 const tokens = (s?: string) => (s ?? '').toLowerCase().split(/[^a-z0-9]+/).filter((t) => t.length > 1);
 export function searchRestaurants(u: User, a: SearchArgs) {
-  const limit = Math.min(Math.max(a.limit ?? 5, 1), 20);
+  const limit = Math.min(Math.max(a.limit ?? 5, 1), 10);
   const city = a.city && a.city.toLowerCase() !== 'any' ? a.city : u.city;
   const rests = q.all<any>('SELECT * FROM restaurants WHERE LOWER(city)=LOWER(?)', city);
   const allDishes = q.all<any>(`SELECT d.* FROM dishes d JOIN restaurants r ON r.id=d.restaurant_id WHERE d.available=1 AND LOWER(r.city)=LOWER(?)`, city);
   const byRest = new Map<string, any[]>(); for (const d of allDishes) (byRest.get(d.restaurant_id) ?? byRest.set(d.restaurant_id, []).get(d.restaurant_id)!).push(d);
-  const dq = tokens(a.dish_query), rq = tokens(a.query), cu = a.cuisine?.toLowerCase();
+  const nonDishTerms = new Set(['spicy', 'spice', 'hot', 'mild', 'light']);
+  const rawDishQuery = (a.dish_query ?? "").toLowerCase(); const anyDishMode = /\bor\b/.test(rawDishQuery); const dq = tokens(rawDishQuery).filter((t) => !nonDishTerms.has(t) && t !== "or");
+  const rq = tokens(a.query), cu = a.cuisine?.toLowerCase();
   const dishFilterOn = !!(dq.length || a.max_price !== undefined || a.min_spice !== undefined || a.max_spice !== undefined || a.veg || a.max_eta_minutes !== undefined);
   let hiddenUnsafe = 0;
   const out: { r: any; km: number; dishes: { d: any; score: number }[]; score: number }[] = [];
@@ -66,7 +68,7 @@ export function searchRestaurants(u: User, a: SearchArgs) {
       if (a.max_eta_minutes !== undefined && d.prep_time + travel > a.max_eta_minutes) continue;
       if (cu && !cuisines.some((c) => c.toLowerCase().includes(cu)) && !d.cuisine.toLowerCase().includes(cu)) continue;
       let score = 0;
-      if (dq.length) { const hay = `${d.name} ${d.cuisine}`.toLowerCase(); score = dq.filter((t) => hay.includes(t)).length; if (!score) continue; }
+      if (dq.length) { const hay = ` ${tokens(`${d.name} ${d.cuisine}`).join(" ")} `; score = dq.filter((t) => hay.includes(` ${t} `)).length; if (anyDishMode ? score === 0 : score !== dq.length) continue; }
       if (dishViolations(dishLike(d), u, a.exclude_allergens ?? [], !!a.veg).length) { hiddenUnsafe++; continue; }
       matches.push({ d, score });
     }
@@ -78,11 +80,36 @@ export function searchRestaurants(u: User, a: SearchArgs) {
   out.sort((x, y) => sort === 'rating' ? y.r.rating - x.r.rating : sort === 'eta' ? (x.dishes[0]?.d.prep_time ?? 99) + travelMinutes(x.km) - ((y.dishes[0]?.d.prep_time ?? 99) + travelMinutes(y.km))
     : sort === 'price' ? (x.dishes[0]?.d.price ?? 9e9) - (y.dishes[0]?.d.price ?? 9e9) : y.score - x.score);
   const results = out.slice(0, limit).map((o) => {
-    const travel = travelMinutes(o.km);
-    const shown = (dishFilterOn ? o.dishes : o.dishes.length ? o.dishes : (byRest.get(o.r.id) ?? []).map((d) => ({ d, score: 0 })).filter((x) => !dishViolations(dishLike(x.d), u, a.exclude_allergens ?? []).length)).slice(0, 4);
-    const etas = shown.map((s) => s.d.prep_time + travel);
-    return { ...publicRestaurant(u, o.r), eta_minutes: etas.length ? Math.min(...etas) : travel + 15, matching_dishes: shown.map((s) => publicDish(u, s.d, travel)) };
-  });
+  const travel = travelMinutes(o.km);
+
+  // Keep safe dish matches for filtering and ETA calculations.
+  const eligibleDishes = (
+    dishFilterOn
+      ? o.dishes
+      : (byRest.get(o.r.id) ?? [])
+          .map((d) => ({ d, score: 0 }))
+          .filter((x) => !dishViolations(dishLike(x.d), u, a.exclude_allergens ?? []).length)
+  ).slice(0, 2);
+
+  // Include full dish details only when the user asks for dish-specific results.
+  const showDishes = !!(
+    dq.length ||
+    a.max_price !== undefined ||
+    a.min_spice !== undefined ||
+    a.max_spice !== undefined ||
+    a.max_eta_minutes !== undefined
+  );
+
+  const etas = eligibleDishes.map((s) => s.d.prep_time + travel);
+
+  return {
+    ...publicRestaurant(u, o.r),
+    eta_minutes: etas.length ? Math.min(...etas) : travel + 15,
+    matching_dishes: showDishes
+      ? eligibleDishes.map((s) => publicDish(u, s.d, travel))
+      : []
+  };
+});
   return { city, count: results.length, total_matches: out.length, hidden_unsafe_dishes: hiddenUnsafe, applied_profile: { diet: u.diet, allergens: u.allergens }, restaurants: results };
 }
 
@@ -286,3 +313,4 @@ export function usualOrders(u: User) {
   return { orders: rows.length, favourite_restaurant: topR ? { id: topR[0], name: q.get<any>('SELECT name FROM restaurants WHERE id=?', topR[0])?.name, orders: topR[1] } : null, favourite_dishes: topD.map(([name, v]) => ({ name, times: v.n })) };
 }
 export { canonAllergens };
+

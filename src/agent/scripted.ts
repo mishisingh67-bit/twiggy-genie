@@ -39,19 +39,24 @@ export class ScriptedLLM implements LLM {
     const lastUser = messages.map((m) => m.role).lastIndexOf('user');
     const text = messages[lastUser].content ?? '';
     const trace = messages.slice(lastUser + 1).filter((m) => m.role === 'tool').map((m) => ({ name: m.name!, res: parse(m) }));
-    const calledPreview = [...messages.slice(0, lastUser)].some((m) => m.role === 'tool' && m.name === 'preview_order' && !parse(m).error);
+    const prior = messages.slice(0, lastUser);
+  const lastPriorUser = prior.map((m) => m.role).lastIndexOf('user');
+  const calledPreview = prior.slice(lastPriorUser + 1).some((m) =>
+    (m.role === 'tool' && m.name === 'preview_order' && !parse(m).error) ||
+    (m.role === 'assistant' && /shall I place this order\\?|confirm once more|confirm this exact amount?/i.test(m.content ?? ''))
+  );
     const it = parseIntent(text), t = text.toLowerCase();
     const last = trace[trace.length - 1];
 
     if (!last) { // first step of this user turn
       if (isAffirmative(text)) return calledPreview ? out('', [tc('place_order', { confirmation_id: 'from-preview' })]) : out('There is nothing to confirm yet. What would you like to order?');
       if (/^(no|nope|nah|cancel that|never ?mind|not now|don'?t)\b/.test(t.trim()) && !/order/.test(t.replace(/cancel that/, ''))) return out('No problem, I have not placed anything. Tell me if you want to change the cart or start over.');
-      if (/\b(cancel)\b.*\border\b|\bcancel my order\b/.test(t)) { const placed = [...messages].reverse().find((m) => m.role === 'tool' && m.name === 'place_order' && !parse(m).error); return out('', [tc('cancel_order', { order_id: (text.match(/ORD[0-9A-F]{8}/i)?.[0] ?? (placed ? parse(placed).order_id : '')).toUpperCase() })]); }
+      if (/\b(cancel)\b.*\border\b|\bcancel my order\b/.test(t)) { const placed = [...messages].reverse().find((m) => m.role === 'tool' && m.name === 'place_order' && !parse(m).error); const priorOrder = [...messages].reverse().find((m) => m.role === 'assistant' && /Order ORD[0-9A-F]{8}/i.test(m.content ?? '')); const orderId = text.match(/ORD[0-9A-F]{8}/i)?.[0] ?? (placed ? parse(placed).order_id : undefined) ?? priorOrder?.content?.match(/ORD[0-9A-F]{8}/i)?.[0] ?? ''; return out('', [tc('cancel_order', { order_id: orderId.toUpperCase() })]); }
       if (/\b(where('?s| is)|track|status|how long|eta)\b/.test(t) && /order|food|delivery/.test(t)) return out('', [tc('track_order', {})]);
       if (/\bswap\b|\breplace\b|\bsomething less spicy\b|\bchange the\b/.test(t)) return out('', [tc('view_cart', {})]);
       if (/\bmake it (\w+)|\bchange (?:the )?quantity|\b(\d+) (?:portions|plates) instead|\bremove\b|\bmake that\b/.test(t)) return out('', [tc('view_cart', {})]);
       if (!it.sufficient) return out('What are you in the mood for: a particular dish (biryani, dosa, pizza...) or a cuisine?');
-      return out('', [tc('search_restaurants', { query: it.rest, dish_query: it.dish, cuisine: it.cuisine, min_spice: it.minSpice, max_spice: it.maxSpice, max_eta_minutes: it.eta, veg: it.veg, max_price: it.budget ? Math.floor(it.budget * 0.8) : undefined, limit: 8 })]);
+      return out('', [tc('search_restaurants', { query: it.rest, dish_query: (/\bor\b/i.test(t) ? it.dish?.split(' ').join(' or ') : it.dish), cuisine: it.cuisine, min_spice: it.minSpice, max_spice: it.maxSpice, max_eta_minutes: it.eta, veg: it.veg, max_price: it.budget ? Math.floor(it.budget * 0.8) : undefined, limit: 8 })]);
     }
 
     // ---- edit flows (cart exists) ----

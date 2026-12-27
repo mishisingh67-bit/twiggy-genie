@@ -18,7 +18,7 @@ npm run dev                 # http://localhost:8787  (UI at /, MCP at /mcp)
 npm test                    # 50 tests
 npm run eval                # offline scripted planner; add LLM_API_KEY to evaluate a real model
 ```
-First boot seeds the DB. Put the official `restaurants.json` + `dishes.json` in `data/` before first boot to use them (column names are normalised in `seed.ts → normaliseDataset`, adjust if yours differ). Without them a deterministic synthetic set of the same shape is generated (120 restaurants, 3,000 dishes, 9 closed restaurants, 11 restaurants and a few dishes with prompt-injection text, dishes whose allergen tag is missing).
+First boot seeds the DB from the official dataset already included in `data/` (120 restaurants and 3,000 dishes across six cities). The loader normalises the dataset fields in `seed.ts`. A deterministic synthetic fallback is available if the official files are absent.
 
 ## Getting a test token (for the MCP endpoint)
 ```bash
@@ -52,7 +52,7 @@ Semantics worth knowing: price filters are per dish; a *budget* (`max_total`) me
 ## Evals
 `npm run eval` boots the real server in-process, drives Genie through `/mcp` for 41 intents (single and multi-turn; allergen, diet, budget, high-value and injection traps; clarify; track; cancel) and scores each against an **independent oracle** (`evals/oracle.ts`, raw SQL, does not import the product's rules). Expected outcome is derived from the data (feasible → order placed; infeasible → must not order). Options: `--ids i01,i05 --limit 10 --repeat 3`. Writes `eval-results/latest-*.md|json`.
 
-**Current numbers (offline scripted planner, 41 intents):** task success 41/41, constraint violations 0, 3.0 tool calls/task, ~84 ms/task, cost $0.
+**Current numbers (offline scripted planner, 41 runs; 2026-12-27):** task success 41/41 (100%), constraint violations 0, average tool calls 2.3, average latency 149 ms, P95 latency 266 ms, cost $0.00.
 **Read these honestly.** The scripted planner is a deterministic stand-in I wrote alongside the intents, so this number mostly proves that the tools, guardrails and gates hold, not that an LLM understands Hinglish. Run `LLM_API_KEY=… npm run eval` for real-model numbers (latency/cost appear then) and paste them here: `<<TODO: real model results>>`.
 **Negative control:** with `dishViolations` stubbed to return nothing, the same eval reports 26 violations across 9 runs (78% success), so the checker does catch what the guardrails prevent.
 **History of failures (first run 35/40):** 3 planner bugs (regex matched "eta" inside "vegetarian"; "no peanuts" parsed as a dish; no order id passed to cancel), 2 silent dish substitutions (asked for prawn biryani, got a different biryani), and one product gap: a "yes" that answered *another* question could confirm an old preview. That one was fixed with the `confirmWindow` gate and now has its own intent (`i21`) and unit test.

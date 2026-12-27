@@ -8,7 +8,7 @@
     "seed": "tsx src/seed.ts --reset",
     "test": "vitest run",
     "typecheck": "tsc --noEmit",
-    "eval": "tsx evals/run.ts"
+    "eval": "node --env-file=.env --import tsx evals/run.ts"
   },
   "keywords": [],
   "author": "",

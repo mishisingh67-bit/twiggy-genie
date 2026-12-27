@@ -145,8 +145,14 @@ async function send(text){if(busy||!text.trim())return;busy=true;$('#send').disa
     else if(e.type==='order'){if(e.order.status==='CANCELLED'){renderTrack(e.order)}else{renderTrack(e.order);watch(e.order.order_id)}}
     else if(e.type==='notice')note(e.message)
     else if(e.type==='error')note('Error: '+e.message)
-    else if(e.type==='done'){const s=e.stats;note(`${s.toolCalls} tool call${s.toolCalls===1?'':'s'}${s.blocked?` (${s.blocked} blocked by guardrails)`:''} · ${s.ms} ms`)}}}
- }catch(e){note('Error: '+e.message)}
+    else if(e.type==='done'){
+  const s=e.stats;
+  note(`${s.toolCalls} tool call${s.toolCalls===1?'':'s'}${s.blocked?` (${s.blocked} blocked by guardrails)`:''} · ${s.ms} ms · ${s.tokensIn} input / ${s.tokensOut} output tokens`);
+}
+ }
+ }
+}
+ catch(e){note('Error: '+e.message)}
  busy=false;$('#send').disabled=false;$('#msg').focus()}
 $('#f').onsubmit=e=>{e.preventDefault();const v=$('#msg').value;$('#msg').value='';send(v)};
 async function hello(){bubble('a',`Hi ${me.name.split(' ')[0]}! Tell me what you feel like eating. I already know your diet${me.allergens.length?' and allergens':''}, so you don't need to repeat them.`);
