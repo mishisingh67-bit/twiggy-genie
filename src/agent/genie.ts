@@ -63,6 +63,10 @@ CLOSED-RESTAURANT BROWSING
 
 CART AND ORDERING
 - Add the best matching dish with add_to_cart. Pass max_total for any stated budget (includes items, delivery and GST); pass avoid_allergens for mentioned allergens.
+- If add_to_cart returns OVER_BUDGET, do NOT repeat search_restaurants. Review the dishes in the existing search results and choose another matching dish.
+- Before retrying, estimate the complete total: subtotal + delivery fee + GST. Delivery fee = min(60, 25 + round(distance_km * 4)); GST = round(subtotal * 0.05). Include existing cart items if any.
+- Only retry with a dish whose estimated complete total is within the user's budget. Preserve all diet, allergen, spice and ETA constraints.
+- If no suitable dish fits, explain that the total exceeds the budget and ask whether the user wants to increase it.
 - Use mode "set" for exact quantities and "remove" plus a new add for swaps.
 - After every cart change, call preview_order and show items, restaurant, total and ETA. Ask: "Shall I place this order?"
 - Never place an order in the same turn as its preview. Call place_order only after the user's next message explicitly confirms, using the preview's confirmation_id.
@@ -132,6 +136,7 @@ export async function runTurn(o: { user: User; token: string; session: Session; 
   const stats: TurnStats = { toolCalls: 0, tools: [], blocked: 0, llmCalls: 0, tokensIn: 0, tokensOut: 0, ms: 0, placedOrder: false, finalText: '', errors: [] };
   const searchSignatures = new Set<string>();
   let searchCallsThisTurn = 0;
+  let lastSearchResults: any[] = [];
   s.turn++; s.confirmWindow = s.nextAwaiting; s.nextAwaiting = false;
   const lastAssistant = [...s.messages].reverse().find((m) => m.role === 'assistant' && m.content)?.content ?? '';
   s.req.allergens = [...new Set([...s.req.allergens, ...mentionedAllergens(o.message)])];
@@ -212,7 +217,25 @@ export async function runTurn(o: { user: User; token: string; session: Session; 
     }
     for (let step = 0; step < (o.maxSteps ?? 8); step++) {
       const msgs: ChatMessage[] = [{ role: 'system', content: systemPrompt(user, o.usual) }, ...s.messages];
-      const res = await llm.chat(msgs, tools, (delta) => emit({ type: 'text', delta }));
+      let res;
+      try {
+        res = await llm.chat(msgs, tools, (delta) => emit({ type: 'text', delta }));
+      }
+      catch (err: any) {
+        const message = String(err?.message ?? err);
+        stats.errors.push(`llm:${message.slice(0, 150)}`);
+
+        stats.finalText = /429|rate limit|quota/i.test(message)
+        ? 'I’m temporarily unable to access my AI service because its request limit has been reached. Please try again shortly. Your cart and order have not been changed.'
+        : 'I’m having trouble processing your request right now. Please try again shortly.';
+
+        s.messages.push({ role: 'assistant', content: stats.finalText });
+        emit({ type: 'text', delta: stats.finalText });
+
+        stats.ms = Date.now() - t0;
+        emit({ type: 'done', stats });
+        return stats;
+      }
       stats.llmCalls++; stats.tokensIn += res.usage.in; stats.tokensOut += res.usage.out;
       s.messages.push({ role: 'assistant', content: res.content || null, ...(res.tool_calls.length ? { tool_calls: res.tool_calls } : {}) });
       if (!res.tool_calls.length) { stats.finalText = res.content; if (!llm.name.startsWith('scripted')) { /* already streamed */ } else emit({ type: 'text', delta: res.content }); break; }
@@ -245,7 +268,7 @@ export async function runTurn(o: { user: User; token: string; session: Session; 
           data = g.blocked;
           blocked = true;
           stats.blocked++;
-        } 
+        }
         else if (duplicateSearch) {
           ok = false;
           data = {
@@ -254,19 +277,108 @@ export async function runTurn(o: { user: User; token: string; session: Session; 
           message: 'Do not repeat this search. Explain the available results or ask the user one relevant follow-up question.'
           }
         };
-        } 
+        }
         else {
           try {
             ({ ok, data } = parseResult(await client.callTool({ name, arguments: finalArgs })));
-          } 
+          }
           catch (e: any) {
             ok = false;
             data = { error: { code: 'PROTOCOL_ERROR', message: String(e?.message ?? e).slice(0, 300) } };
          }
         }
+        // Deterministic recovery when the selected dish exceeds the complete budget.
+if (
+  name === 'add_to_cart' &&
+  !ok &&
+  data?.error?.code === 'OVER_BUDGET'
+) {
+  const selectedRestaurant = lastSearchResults.find(r =>
+    (r.matching_dishes ?? []).some(
+      (d: any) => d.id === finalArgs.dish_id
+    )
+  );
+
+  const alternatives = (selectedRestaurant?.matching_dishes ?? [])
+    .filter((d: any) => d.id !== finalArgs.dish_id)
+    .sort((a: any, b: any) => a.price - b.price);
+
+  for (let i = 0; i < alternatives.length; i++) {
+    const retryArgs = {
+      ...finalArgs,
+      dish_id: alternatives[i].id,
+    };
+
+    const retryGate = gate(
+      s,
+      'add_to_cart',
+      retryArgs,
+      o.message,
+      lastAssistant
+    );
+
+    if ('blocked' in retryGate) break;
+
+    const safeArgs = retryGate.args;
+    const retryId = `${call.id}-budget-${i + 1}`;
+
+    emit({
+      type: 'tool_call',
+      id: retryId,
+      name: 'add_to_cart',
+      args: safeArgs,
+    });
+
+    let retryOk = false;
+    let retryData: any;
+
+    try {
+      ({ ok: retryOk, data: retryData } = parseResult(
+        await client.callTool({
+          name: 'add_to_cart',
+          arguments: safeArgs,
+        })
+      ));
+    } catch (e: any) {
+      retryData = {
+        error: {
+          code: 'PROTOCOL_ERROR',
+          message: String(e?.message ?? e).slice(0, 300),
+        },
+      };
+    }
+
+    stats.toolCalls++;
+    stats.tools.push('add_to_cart');
+
+    emit({
+      type: 'tool_result',
+      id: retryId,
+      name: 'add_to_cart',
+      ok: retryOk,
+      ms: 0,
+      result: retryData,
+      blocked: false,
+    });
+
+    if (retryOk) {
+      ok = true;
+      data = retryData;
+      break;
+    }
+
+    if (retryData?.error?.code !== 'OVER_BUDGET') {
+      data = retryData;
+      break;
+    }
+  }
+}
         stats.toolCalls++; stats.tools.push(name); if (!ok) stats.errors.push(`${name}:${data?.error?.code}`);
         emit({ type: 'tool_result', id: call.id, name, ok, ms: Date.now() - ts, result: data, blocked });
         // state tracking for the gates
+        if (ok && name === 'search_restaurants') {
+          lastSearchResults = data.restaurants ?? [];
+        }
         if (ok && name === 'preview_order') s.nextAwaiting = true;
         if (ok && name === 'preview_order') s.pending = { id: data.confirmation_id, total: data.total, high: !!data.requires_high_value_confirmation, previewTurn: s.turn };
         if (ok && ['add_to_cart'].includes(name)) { s.pending = null; s.nextAwaiting = false; }
