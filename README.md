@@ -37,6 +37,17 @@ Real accounts: `POST /api/auth/signup` / `/api/auth/login` return the same kind 
 
 ## MCP tools
 `search_restaurants`, `get_menu`, `add_to_cart` (add / set / remove), `view_cart`, `preview_order` → `confirmation_id`, `place_order(confirmation_id)`, `track_order`, `cancel_order`. All have zod input schemas and typed output schemas; failures return `isError` with `{error:{code,message}}` and codes such as `ALLERGEN_CONFLICT`, `DIET_CONFLICT`, `OVER_BUDGET`, `RESTAURANT_CLOSED`, `CONFIRMATION_REQUIRED|INVALID|EXPIRED|USED`, `CART_CHANGED`, `HIGH_VALUE_CONFIRMATION_REQUIRED`.
+### Independent MCP client verification (2026-12-27)
+
+Verified the deployed Streamable HTTP MCP server using **MCP Inspector v2.13.0**, independently of the Genie web UI.
+
+- Connected to the deployed `/mcp` endpoint using bearer authentication.
+- Discovered all 8 typed MCP tools successfully.
+- Successfully exercised `search_restaurants`, `get_menu`, `add_to_cart`, `view_cart`, `preview_order`, `place_order`, and `track_order`.
+- Verified the order lifecycle progressed from `PLACED` to `ACCEPTED`, `PREPARING`, and `OUT_FOR_DELIVERY`.
+- Verified cancellation protection: `cancel_order` returned `CANNOT_CANCEL` for an order already out for delivery, as expected.
+
+**Result:** Independent MCP connectivity, tool discovery, commerce flow, order tracking, and cancellation guardrails verified.
 
 Semantics worth knowing: price filters are per dish; a *budget* (`max_total`) means the amount the user pays: items + delivery (₹25 + ₹4/km, cap ₹60) + 5% GST. ETA = dish prep minutes + travel (km/22 h⁻¹ + 3 min). Closed = `is_open` in the data, else outside opening hours (IST).
 
