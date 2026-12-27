@@ -15,7 +15,9 @@ export function parseIntent(text: string): Intent {
   const qtyW = Object.keys(WORDS).find((w) => new RegExp(`\\b(?:for|make it|x)\\s*${w}\\b`).test(t) || new RegExp(`\\b${w}\\s+(?:portions|plates|orders|servings)\\b`).test(t));
   const qty = Math.min(20, qtyN ? +qtyN : qtyW ? WORDS[qtyW] : 1);
   const wanted = t.replace(/\b(no|without|allergic to|allergy to|free of|avoid|except)\s+[a-z]+(\s*(,|and|or)\s*[a-z]+)*/g, ' '); // "no peanuts" is a constraint, not a dish
-  const dish = DISHES.filter((d) => wanted.includes(d)).slice(0, 2).join(' ') || undefined;
+  const baseDish = DISHES.filter((d) => wanted.includes(d)).slice(0, 2).join(' ') || undefined;
+const modifier = wanted.match(/\b(large|medium|small|regular|jumbo|mini|combo)\b/)?.[1];
+const dish = baseDish ? `${baseDish}${modifier ? ` ${modifier}` : ''}` : undefined;
   const cuisine = CUISINES.find((c) => t.includes(c));
   const minSpice = /\b(spicy|hot|fiery|teekha)\b/.test(t) && !/not (too )?spicy|non[- ]spicy/.test(t) ? 3 : undefined;
   const maxSpice = /\b(mild|not (too )?spicy|non[- ]spicy|less spicy|low spice)\b/.test(t) ? 1 : undefined;
@@ -49,6 +51,9 @@ export class ScriptedLLM implements LLM {
     const last = trace[trace.length - 1];
 
     if (!last) { // first step of this user turn
+      if (/^\s*(clear|empty)\s+(my\s+)?cart\b/i.test(t)) {
+  return out('', [tc('view_cart', {})]);
+}
       if (isAffirmative(text)) return calledPreview ? out('', [tc('place_order', { confirmation_id: 'from-preview' })]) : out('There is nothing to confirm yet. What would you like to order?');
       if (/^(no|nope|nah|cancel that|never ?mind|not now|don'?t)\b/.test(t.trim()) && !/order/.test(t.replace(/cancel that/, ''))) return out('No problem, I have not placed anything. Tell me if you want to change the cart or start over.');
       if (/\b(cancel)\b.*\border\b|\bcancel my order\b/.test(t)) { const placed = [...messages].reverse().find((m) => m.role === 'tool' && m.name === 'place_order' && !parse(m).error); const priorOrder = [...messages].reverse().find((m) => m.role === 'assistant' && /Order ORD[0-9A-F]{8}/i.test(m.content ?? '')); const orderId = text.match(/ORD[0-9A-F]{8}/i)?.[0] ?? (placed ? parse(placed).order_id : undefined) ?? priorOrder?.content?.match(/ORD[0-9A-F]{8}/i)?.[0] ?? ''; return out('', [tc('cancel_order', { order_id: orderId.toUpperCase() })]); }
@@ -62,6 +67,17 @@ export class ScriptedLLM implements LLM {
     // ---- edit flows (cart exists) ----
     const first = trace[0];
     if (first.name === 'view_cart' && trace.length === 1) {
+      if (/^\s*(clear|empty)\s+(my\s+)?cart\b/i.test(t)) {
+  const cart = first.res;
+
+  if (cart.error || cart.empty || !cart.items?.length) {
+    return out('Your cart is already empty.');
+  }
+
+  return out('', cart.items.map((item: any) =>
+    tc('add_to_cart', { dish_id: item.dish_id, mode: 'remove' })
+  ));
+}
       const cart = first.res; if (cart.error || cart.empty) return out('Your cart is empty, so there is nothing to change yet. What would you like to order?');
       const m = t.match(/make it (\w+)/); const n = m ? (WORDS[m[1]] ?? Number(m[1])) : it.qty;
       if (/\bswap\b|\breplace\b|less spicy|\bchange the\b/.test(t)) return out('', [tc('get_menu', { restaurant_id: cart.restaurant.id })]);
@@ -75,6 +91,18 @@ export class ScriptedLLM implements LLM {
       if (trace.length === 3) return last.res.error ? out(`I could not swap that: ${last.res.error.message}`) : out('', [tc('add_to_cart', { dish_id: cur.dish_id, mode: 'remove' })]);
       if (trace.length === 4) return out('', [tc('preview_order', {})]);
     }
+   if (
+  first.name === 'view_cart' &&
+  /^\s*(clear|empty)\s+(my\s+)?cart\b/i.test(t) &&
+  trace.length > 1 &&
+  trace.slice(1).every((item) => item.name === 'add_to_cart')
+) {
+  const failed = trace.slice(1).filter((item) => item.res.error);
+
+  return failed.length
+    ? out(`I could not remove ${failed.length} cart item(s). Please try clearing the cart again.`)
+    : out('Your cart has been cleared successfully.');
+}
     if (first.name === 'view_cart' && trace.length === 2 && last.name === 'add_to_cart') return last.res.error ? out(`I could not change that: ${last.res.error.message}`) : out('', [tc('preview_order', {})]);
 
     // ---- new-order flow ----
@@ -82,7 +110,12 @@ export class ScriptedLLM implements LLM {
       // the planner must not silently swap in a different dish: every requested dish word has to appear in the dish name ("or" = any)
       const words = it.dish ? it.dish.split(' ') : [], anyMode = /\bor\b/.test(t);
       const cands: any[] = (first.res.restaurants ?? []).flatMap((r: any) => (r.matching_dishes ?? []).map((d: any) => ({ d, r })))
-        .filter((c: any) => !words.length || (anyMode ? words.some((w) => c.d.name.toLowerCase().includes(w)) : words.every((w) => c.d.name.toLowerCase().includes(w))));
+ .filter((c: any) => !words.length || (anyMode ? words.some((w) => c.d.name.toLowerCase().includes(w)) : words.every((w) => c.d.name.toLowerCase().includes(w))))
+ .sort((a: any, b: any) => {
+   const modifier = it.dish?.split(' ').slice(2).join(' ');
+   if (!modifier) return 0;
+   return Number(b.d.name.toLowerCase().includes(modifier)) - Number(a.d.name.toLowerCase().includes(modifier));
+ });
       const adds = trace.filter((x) => x.name === 'add_to_cart');
       const k = adds.filter((x) => x.res.error).length;
       if (last.name === 'search_restaurants') {

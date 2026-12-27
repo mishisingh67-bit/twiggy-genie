@@ -288,6 +288,11 @@ export function trackOrder(u: User, orderId?: string) {
   advanceOrder(id);
   return orderView(id, u.id);
 }
+export function getOrderSnapshot(u: User, id: string) {
+  if (!q.get('SELECT 1 FROM orders WHERE id=? AND user_id=?', id, u.id))
+    throw new ToolError('NOT_FOUND', `Order ${id} not found`);
+  return orderView(id, u.id);
+}
 export function listOrders(u: User) { tickAll(); return q.all<any>('SELECT id FROM orders WHERE user_id=? ORDER BY placed_at DESC LIMIT 20', u.id).map((r) => orderView(r.id, u.id)); }
 export function cancelOrder(u: User, orderIdIn: string | undefined, reason?: string) {
   const orderId = trackOrder(u, orderIdIn || undefined).order_id; // validates ownership, advances state, defaults to the latest order

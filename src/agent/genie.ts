@@ -7,7 +7,7 @@ import type { User } from '../auth.js';
 import { canonAllergens } from '../guardrails.js';
 import { config } from '../config.js';
 import type { ChatMessage, LLM, ToolDef } from './llm.js';
-import { isAffirmative } from './scripted.js';
+import { isAffirmative, ScriptedLLM } from './scripted.js';
 
 export interface Pending { id: string; total: number; high: boolean; previewTurn: number; firstYesTurn?: number }
 export interface Session {
@@ -132,7 +132,9 @@ const parseResult = (r: any): { ok: boolean; data: any } => {
 const forModel = (data: any): any => JSON.parse(JSON.stringify(data, (k, v) => (k === 'description' ? undefined : v)));
 
 export async function runTurn(o: { user: User; token: string; session: Session; message: string; llm: LLM; emit: (e: AgentEvent) => void; mcpUrl: string; usual?: any; maxSteps?: number }): Promise<TurnStats> {
-  const { user, session: s, llm, emit } = o, t0 = Date.now();
+  const { user, session: s, emit } = o, t0 = Date.now();
+  let activeLLM: LLM = o.llm;
+  let fallbackUsed = false;
   const stats: TurnStats = { toolCalls: 0, tools: [], blocked: 0, llmCalls: 0, tokensIn: 0, tokensOut: 0, ms: 0, placedOrder: false, finalText: '', errors: [] };
   const searchSignatures = new Set<string>();
   let searchCallsThisTurn = 0;
@@ -220,26 +222,43 @@ export async function runTurn(o: { user: User; token: string; session: Session; 
       const msgs: ChatMessage[] = [{ role: 'system', content: systemPrompt(user, o.usual) }, ...s.messages];
       let res;
       try {
-        res = await llm.chat(msgs, tools, (delta) => emit({ type: 'text', delta }));
+        res = await activeLLM.chat(msgs, tools, (delta) => emit({ type: 'text', delta }));
       }
       catch (err: any) {
-        const message = String(err?.message ?? err);
-        stats.errors.push(`llm:${message.slice(0, 150)}`);
+  const message = String(err?.message ?? err);
 
-        stats.finalText = /429|rate limit|quota/i.test(message)
-        ? 'I’m temporarily unable to access my AI service because its request limit has been reached. Please try again shortly. Your cart and order have not been changed.'
-        : 'I’m having trouble processing your request right now. Please try again shortly.';
+  if (
+    !fallbackUsed &&
+    !activeLLM.name.startsWith('scripted') &&
+    /401|403|429|rate.?limit|quota|unauthorized|invalid api key/i.test(message)
+  ) {
+    fallbackUsed = true;
+    activeLLM = new ScriptedLLM();
 
-        s.messages.push({ role: 'assistant', content: stats.finalText });
-        emit({ type: 'text', delta: stats.finalText });
+    emit({
+      type: 'notice',
+      message: 'AI service limit reached. Switching to the offline planner to continue your request safely.'
+    });
 
-        stats.ms = Date.now() - t0;
-        emit({ type: 'done', stats });
-        return stats;
-      }
+    continue;
+  }
+
+  stats.errors.push(`llm:${message.slice(0, 150)}`);
+
+  stats.finalText = /429|rate.?limit|quota/i.test(message)
+    ? 'The AI service is temporarily unavailable. Your cart is safe. Please try again shortly.'
+    : 'I’m having trouble processing your request right now. Please try again shortly.';
+
+  s.messages.push({ role: 'assistant', content: stats.finalText });
+  emit({ type: 'text', delta: stats.finalText });
+
+  stats.ms = Date.now() - t0;
+  emit({ type: 'done', stats });
+  return stats;
+}
       stats.llmCalls++; stats.tokensIn += res.usage.in; stats.tokensOut += res.usage.out;
       s.messages.push({ role: 'assistant', content: res.content || null, ...(res.tool_calls.length ? { tool_calls: res.tool_calls } : {}) });
-      if (!res.tool_calls.length) { stats.finalText = res.content; if (!llm.name.startsWith('scripted')) { /* already streamed */ } else emit({ type: 'text', delta: res.content }); break; }
+      if (!res.tool_calls.length) { stats.finalText = res.content; if (!activeLLM.name.startsWith('scripted')) { /* already streamed */ } else emit({ type: 'text', delta: res.content }); break; }
       let cartDirty = false;
       for (const call of res.tool_calls) {
         const name = call.function.name; let args: any = {};

@@ -62,7 +62,7 @@ export function createApp() {
     res.writeHead(200, { 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-cache', Connection: 'keep-alive', 'X-Accel-Buffering': 'no' });
     const send = (o: unknown) => res.write(`data: ${JSON.stringify(o)}\n\n`);
     send(first);
-    const onStatus = (e: any) => { if (e.orderId === id) { send(S.trackOrder(u, id)); if (['DELIVERED', 'CANCELLED'].includes(e.status)) res.end(); } };
+    const onStatus = (e: any) => { if (e.orderId === id) { send(S.getOrderSnapshot(u, id)); if (['DELIVERED', 'CANCELLED'].includes(e.status)) res.end(); } };
     S.orderEvents.on('status', onStatus);
     const hb = setInterval(() => res.write(': hb\n\n'), 15000);
     if (['DELIVERED', 'CANCELLED'].includes(first.status)) { clearInterval(hb); S.orderEvents.off('status', onStatus); return res.end(); }
